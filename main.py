@@ -1,139 +1,112 @@
 import os
 
-FULL = 0x1FF
-ROW = [i // 9 for i in range(81)]
-COL = [i % 9 for i in range(81)]
-BOX = [(i // 27) * 3 + (i % 9) // 3 for i in range(81)]
-UNITS = ([tuple(range(r * 9, r * 9 + 9)) for r in range(9)]
-         + [tuple(range(c, 81, 9)) for c in range(9)]
-         + [tuple((br + dr) * 9 + bc + dc for dr in range(3) for dc in range(3))
-            for br in (0, 3, 6) for bc in (0, 3, 6)])
-CELL_UNITS = [(ROW[i], 9 + COL[i], 18 + BOX[i]) for i in range(81)]
+# 324 constraints x 10-bit slots: cell / row-digit / col-digit / box-digit.
+# Slot low 9 bits = remaining options, bit 9 = constraint still active.
+# Inactive slots are exactly 0, so x == 0 means every constraint is met.
+# One 3240-bit int is the whole search state; committing an assignment is
+# a single AND with its precomputed KEEP mask.
+ALL = (1 << 3240) - 1
+L = ALL // 1023
+H = L << 9
+KEEP = [0] * 729
+POS2A = [-1] * 3240
+AINFO = [None] * 729
 
 
-def _peers(i):
-    r, c = divmod(i, 9)
-    br, bc = r // 3 * 3, c // 3 * 3
-    s = {*range(r * 9, r * 9 + 9), *range(c, 81, 9)}
-    s.update((br + dr) * 9 + bc + dc for dr in range(3) for dc in range(3))
-    s.discard(i)
-    return tuple(s)
+def _build():
+    union = [1 << (10 * s + 9) for s in range(324)]
+    slots_of = [None] * 729
+    pos2a = POS2A
+    ainfo = AINFO
+    for i in range(81):
+        r, c = divmod(i, 9)
+        b = (r // 3) * 3 + c // 3
+        p = (r % 3) * 3 + c % 3
+        for d in range(9):
+            a = i * 9 + d
+            ainfo[a] = (i, 49 + d)
+            s1, s2 = i, 81 + r * 9 + d
+            s3, s4 = 162 + c * 9 + d, 243 + b * 9 + d
+            slots_of[a] = (s1, s2, s3, s4)
+            m = ((1 << (10 * s1 + d)) | (1 << (10 * s2 + c))
+                 | (1 << (10 * s3 + r)) | (1 << (10 * s4 + p)))
+            pos2a[10 * s1 + d] = a
+            pos2a[10 * s2 + c] = a
+            pos2a[10 * s3 + r] = a
+            pos2a[10 * s4 + p] = a
+            union[s1] |= m
+            union[s2] |= m
+            union[s3] |= m
+            union[s4] |= m
+    keep = KEEP
+    allx = ALL
+    for a in range(729):
+        s1, s2, s3, s4 = slots_of[a]
+        keep[a] = allx ^ (union[s1] | union[s2] | union[s3] | union[s4])
 
 
-PEERS = [_peers(i) for i in range(81)]
+_build()
 
 
-def solve(p, peers=PEERS, units=UNITS, cell_units=CELL_UNITS,
-          row=ROW, col=COL, box=BOX):
-    vals = bytearray(81)
-    cand = [0] * 81
-    rows = [0] * 9
-    cols = [0] * 9
-    boxes = [0] * 9
-    empties = []
+def _search(x, ans, keep=KEEP, pos2a=POS2A, ainfo=AINFO,
+            low=L, high=H):
+    while True:
+        if not x:
+            return ans
+        d1 = (x | high) - low
+        if (x ^ d1) & high:
+            return None
+        y = x & d1
+        d2 = (y | high) - low
+        singles = (x ^ d2) & high
+        if not singles:
+            break
+        # option bits of single-option slots; applying an assignment also
+        # filters this set, dropping duplicates and conflicting forcings
+        # (a dropped conflicting forcing leaves its slot with zero options,
+        # which the next round detects)
+        m = x & (singles - (singles >> 9))
+        while m:
+            a = pos2a[m.bit_length() - 1]
+            i, ch = ainfo[a]
+            ans[i] = ch
+            k = keep[a]
+            x &= k
+            m &= k
+    # MRV: keep peeling lowest options until some slot is emptied;
+    # that slot had the fewest options (>=2, since no singles remain)
+    cur = y
+    while True:
+        nxt = cur & ((cur | high) - low)
+        dn = (nxt | high) - low
+        found = (x ^ dn) & high
+        if found:
+            break
+        cur = nxt
+    slot = ((found & -found).bit_length() - 10) // 10
+    cand = (x >> (10 * slot)) & 511
+    base = 10 * slot
+    while cand:
+        lsb = cand & -cand
+        cand ^= lsb
+        a = pos2a[base + lsb.bit_length() - 1]
+        ans2 = ans if not cand else bytearray(ans)
+        i, ch = ainfo[a]
+        ans2[i] = ch
+        r = _search(x & keep[a], ans2)
+        if r is not None:
+            return r
+    return None
+
+
+def solve(p, keep=KEEP, allx=ALL):
+    if p.count(46) == 0:
+        return p
+    x = allx
     for i, ch in enumerate(p):
-        if ch == 46:
-            empties.append(i)
-        else:
-            vals[i] = ch
-            bit = 1 << (ch - 49)
-            cand[i] = bit
-            rows[row[i]] |= bit
-            cols[col[i]] |= bit
-            boxes[box[i]] |= bit
-    if not empties:
-        return bytes(vals)
-    stack = []
-    for i in empties:
-        m = FULL & ~(rows[row[i]] | cols[col[i]] | boxes[box[i]])
-        cand[i] = m
-        if m and not m & (m - 1):
-            stack.append(i << 4 | m.bit_length() - 1)
-
-    def propagate(vals, cand, stack, dirty, flags):
-        assigned = 0
-        while stack or dirty:
-            while stack:
-                code = stack.pop()
-                i = code >> 4
-                bit = 1 << (code & 15)
-                if vals[i]:
-                    if cand[i] != bit:
-                        return -1
-                    continue
-                if not cand[i] & bit:
-                    return -1
-                vals[i] = 48 + bit.bit_length()
-                cand[i] = bit
-                assigned += 1
-                for u in cell_units[i]:
-                    if not flags[u]:
-                        flags[u] = 1
-                        dirty.append(u)
-                for q in peers[i]:
-                    m = cand[q]
-                    if m & bit:
-                        m &= ~bit
-                        cand[q] = m
-                        if not m:
-                            return -1
-                        if not m & (m - 1):
-                            stack.append(q << 4 | m.bit_length() - 1)
-                        for u in cell_units[q]:
-                            if not flags[u]:
-                                flags[u] = 1
-                                dirty.append(u)
-            while dirty and not stack:
-                u = dirty.pop()
-                flags[u] = 0
-                once = 0
-                twice = 0
-                for i in units[u]:
-                    if not vals[i]:
-                        m = cand[i]
-                        twice |= once & m
-                        once |= m
-                singles = once & ~twice
-                while singles:
-                    bit = singles & -singles
-                    singles ^= bit
-                    for i in units[u]:
-                        if not vals[i] and cand[i] & bit:
-                            stack.append(i << 4 | bit.bit_length() - 1)
-                            break
-        return assigned
-
-    def search(vals, cand, remaining):
-        if not remaining:
-            return vals
-        best = -1
-        best_cnt = 10
-        best_mask = 0
-        for i in range(81):
-            if not vals[i]:
-                m = cand[i]
-                cnt = m.bit_count()
-                if cnt < best_cnt:
-                    best_cnt = cnt
-                    best = i
-                    best_mask = m
-                    if cnt == 2:
-                        break
-        mask = best_mask
-        while mask:
-            bit = mask & -mask
-            mask ^= bit
-            v2 = bytearray(vals)
-            c2 = cand[:]
-            got = propagate(v2, c2, [best << 4 | bit.bit_length() - 1], [], bytearray(27))
-            if got >= 0:
-                r = search(v2, c2, remaining - got)
-                if r is not None:
-                    return r
-        return None
-
-    got = propagate(vals, cand, stack, list(range(27)), bytearray(b"\x01" * 27))
-    return bytes(search(vals, cand, len(empties) - got))
+        if ch != 46:
+            x &= keep[i * 9 + ch - 49]
+    return bytes(_search(x, bytearray(p)))
 
 
 def main():
