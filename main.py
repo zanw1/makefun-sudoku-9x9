@@ -1,4 +1,4 @@
-import os  # 3240-bit exact-cover sudoku; flipped active bits expose singles
+import os
 ALL = (1 << 3240) - 1
 L = ALL // 1023
 H = L << 9
@@ -7,13 +7,15 @@ def _build():
     p10 = ((1 << 90) - 1) // 1023
     g = [0] * 27
     gg = [0] * 81
-    for i in range(81):
+    pos = [0] * 81
+    for s, i in enumerate(sorted(range(81), key=lambda i: abs(i//9-4)+abs(i%9-4))):
+        pos[i] = s
         r, c = divmod(i, 9)
         b = r // 3 * 3 + c // 3
         u = (1 << (810 + 90 * r + c)) | (1 << (1620 + 90 * c + r)) \
             | (1 << (2430 + 90 * b + r % 3 * 3 + c % 3))
         gg[i] = u
-        m = (1 << (10 * i)) | u
+        m = (1 << (10 * s)) | u
         g[r] |= m
         g[9 + c] |= m
         g[18 + b] |= m
@@ -30,8 +32,8 @@ def _build():
         m = g[r] | g[9 + c] | g[18 + b]
         p = m & low
         q = (m ^ p) ^ gg[i]
-        p ^= 1 << (10 * i)
-        basek = ALL ^ ((1023 << (10 * i)) | (gg[i] * p10))
+        p ^= 1 << (10 * pos[i])
+        basek = ALL ^ ((1023 << (10 * pos[i])) | (gg[i] * p10))
         t = []
         for d in range(9):
             k = basek ^ p ^ q
@@ -39,7 +41,7 @@ def _build():
             t.append((i, 49 + d, k))
             p <<= 1
             q <<= 10
-        rec[10 * i + 1:10 * i + 10] = t
+        rec[10 * pos[i] + 1:10 * pos[i] + 10] = t
         for s in (811 + 90 * r + c, 1621 + 90 * c + r,
                   2431 + 90 * b + r % 3 * 3 + c % 3):
             rec[s:s + 81:10] = t
@@ -65,7 +67,7 @@ def _search(x, ans, known=True, rec=REC, low=L, high=H, j=J):
                 x &= k
                 m &= k
         cur = y
-        dn = e - low
+        dn = e
         while True:
             cur &= dn
             dn = cur + j
@@ -98,19 +100,14 @@ def main():
     out = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
     os.makedirs(out, exist_ok=True)
     for name in os.listdir(inp):
-        if not name.endswith(".in"):
-            continue
-        data = open(os.path.join(inp, name), "rb").read().split()
-        cache = {}
-        get = cache.get
-        res = []
-        append = res.append
-        for p in data[1:1 + int(data[0])]:
-            s = get(p)
-            if s is None:
-                s = solve(p)
-                cache[p] = s
-            append(s)
-        open(os.path.join(out, name[:-3] + ".out"), "wb").write(
-            b"\n".join(res) + b"\n")
+        if name.endswith(".in"):
+            data = open(inp + "/" + name, "rb").read().split()
+            cache = {}
+            res = []
+            for p in data[1:1 + int(data[0])]:
+                if p not in cache:
+                    cache[p] = solve(p)
+                res.append(cache[p])
+            open(out + "/" + name[:-3] + ".out", "wb").write(
+                b"\n".join(res) + b"\n")
 main()
