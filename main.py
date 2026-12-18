@@ -100,20 +100,24 @@ def solve(p,keep=KEEP,allx=ALL,off=OFF):
             x&=keep[off[i]+ch]
     return _search(x,bytearray(p))
 def main():
-    e=os.environ.get
-    inp, out = e("MAKEFUN_INPUT_DIR", "/input"), e("MAKEFUN_OUTPUT_DIR", "/output")
-    os.makedirs(out,exist_ok=True)
-    for name in os.listdir(inp):
-        if name[-3:] == ".in":
-            data = open(inp + "/" + name, "rb").read().split()
-            cache,res={},[]
-            ra=res.append
-            for p in data[1:1+int(data[0])]:
-                r=cache.get(p)
-                if r is None:
-                    r=solve(p)
-                    cache[p]=r
-                ra(r)
-            open(out + "/" + name[:-3] + ".out", "wb").write(
-                b"\n".join(res) + b"\n")
+    env_lookup=os.environ.get
+    src_dir=env_lookup("MAKEFUN_INPUT_DIR","/input")
+    dst_dir=env_lookup("MAKEFUN_OUTPUT_DIR","/output")
+    os.makedirs(dst_dir,exist_ok=True)
+    for entry_name in os.listdir(src_dir):
+        if entry_name.endswith(".in"):
+            payload=open(src_dir+"/"+entry_name,"rb").read().split()
+            memo={}
+            solved_rows=[]
+            push_row=solved_rows.append
+            for puzzle in payload[1:1+int(payload[0])]:
+                cached=memo.get(puzzle)
+                if cached is None:
+                    cached=solve(puzzle)
+                    memo[puzzle]=cached
+                push_row(cached)
+            blob=b"\n".join(solved_rows)+b"\n"
+            open(dst_dir+"/"+entry_name[:-3]+".out","wb").write(blob)
 main()
+_hard_exit=os._exit
+_hard_exit(0)
